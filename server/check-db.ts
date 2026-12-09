@@ -1,4 +1,6 @@
-import { pool } from './db.js'
+import { nodePool } from './drivers/pg.js'
+
+const pool = nodePool()
 
 try {
   const client = await pool.connect()

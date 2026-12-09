@@ -1,7 +1,6 @@
 import type { Hono } from 'hono'
-import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import { pool, GYM_ID } from './db.js'
+import { pool, GYM_ID, type Statement } from './db.js'
 
 const uuid = z.string().uuid()
 const foodInput = z.object({
@@ -90,38 +89,40 @@ async function validateReferences(data: DietInput) {
   if (!member.rowCount) return 'El socio no existe'
   const ids = [...new Set(data.weeks.flatMap((w) => w.days.flatMap((d) => d.meals.flatMap((m) => m.items.map((i) => i.foodId)))))]
   if (ids.length) {
-    const found = await pool.query('SELECT id FROM foods WHERE gym_id=$1 AND id=ANY($2::uuid[])', [GYM_ID, ids])
+    const placeholders = ids.map((_, index) => `$${index + 2}`).join(',')
+    const found = await pool.query(`SELECT id FROM foods WHERE gym_id=$1 AND id IN (${placeholders})`, [GYM_ID, ...ids])
     if (found.rowCount !== ids.length) return 'Uno o más alimentos no pertenecen al catálogo del gimnasio'
   }
   return null
 }
 
-async function writeWeeks(client: PoolClient, dietId: string, weeks: DietInput['weeks']) {
-  await client.query('DELETE FROM diet_weeks WHERE diet_id=$1', [dietId])
+function weekStatements(dietId: string, weeks: DietInput['weeks']): Statement[] {
+  const statements: Statement[] = [{ sql: 'DELETE FROM diet_weeks WHERE diet_id=$1', params: [dietId] }]
   for (const week of weeks) {
     const weekId = crypto.randomUUID()
-    await client.query('INSERT INTO diet_weeks (id, diet_id, week_number) VALUES ($1,$2,$3)', [weekId, dietId, week.weekNumber])
+    statements.push({ sql: 'INSERT INTO diet_weeks (id, diet_id, week_number) VALUES ($1,$2,$3)', params: [weekId, dietId, week.weekNumber] })
     for (const [dayPosition, day] of week.days.entries()) {
       const dayId = crypto.randomUUID()
-      await client.query('INSERT INTO diet_days (id, week_id, name, position) VALUES ($1,$2,$3,$4)', [dayId, weekId, day.name, dayPosition])
+      statements.push({ sql: 'INSERT INTO diet_days (id, week_id, name, position) VALUES ($1,$2,$3,$4)', params: [dayId, weekId, day.name, dayPosition] })
       for (const [mealPosition, meal] of day.meals.entries()) {
         const mealId = crypto.randomUUID()
-        await client.query('INSERT INTO diet_meals (id, day_id, name, position) VALUES ($1,$2,$3,$4)', [mealId, dayId, meal.name, mealPosition])
+        statements.push({ sql: 'INSERT INTO diet_meals (id, day_id, name, position) VALUES ($1,$2,$3,$4)', params: [mealId, dayId, meal.name, mealPosition] })
         for (const [position, item] of meal.items.entries()) {
-          await client.query(
-            `INSERT INTO diet_items (id, meal_id, food_id, quantity, grams, notes, position)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-            [crypto.randomUUID(), mealId, item.foodId, item.quantity, item.grams, item.notes, position],
-          )
+          statements.push({
+            sql: `INSERT INTO diet_items (id, meal_id, food_id, quantity, grams, notes, position)
+                  VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            params: [crypto.randomUUID(), mealId, item.foodId, item.quantity, item.grams, item.notes, position],
+          })
         }
       }
     }
   }
+  return statements
 }
 
 export function registerDietRoutes(app: Hono) {
   app.get('/api/food-groups', async (c) => {
-    const result = await pool.query('SELECT g.id,g.name,count(f.id)::int AS "foodCount" FROM food_groups g LEFT JOIN foods f ON f.group_id=g.id AND f.gym_id=g.gym_id WHERE g.gym_id=$1 GROUP BY g.id,g.name ORDER BY g.name', [GYM_ID])
+    const result = await pool.query('SELECT g.id,g.name,CAST(count(f.id) AS INTEGER) AS "foodCount" FROM food_groups g LEFT JOIN foods f ON f.group_id=g.id AND f.gym_id=g.gym_id WHERE g.gym_id=$1 GROUP BY g.id,g.name ORDER BY g.name', [GYM_ID])
     return c.json(result.rows)
   })
   app.post('/api/food-groups', async (c) => {
@@ -191,7 +192,7 @@ export function registerDietRoutes(app: Hono) {
     const result = await pool.query(
       `SELECT d.id,d.member_id AS "memberId",d.name,d.objective,d.start_date AS "startDate",
         d.created_at AS "createdAt",m.first_name AS "firstName",m.last_name AS "lastName",
-        count(DISTINCT dd.id)::int AS "dayCount",count(i.id)::int AS "itemCount"
+        count(DISTINCT dd.id) AS "dayCount", count(i.id) AS "itemCount"
        FROM diets d JOIN members m ON m.id=d.member_id
        LEFT JOIN diet_weeks w ON w.diet_id=d.id
        LEFT JOIN diet_days dd ON dd.week_id=w.id
@@ -214,14 +215,10 @@ export function registerDietRoutes(app: Hono) {
     if (invalid) return c.json({ error: invalid }, 400)
     const id = crypto.randomUUID()
     const { memberId, name, objective, startDate, weeks } = parsed.data
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
-      await client.query('INSERT INTO diets (id,gym_id,member_id,name,objective,start_date) VALUES ($1,$2,$3,$4,$5,$6)', [id,GYM_ID,memberId,name,objective,startDate])
-      await writeWeeks(client,id,weeks)
-      await client.query('COMMIT')
-    } catch (error) { await client.query('ROLLBACK'); throw error }
-    finally { client.release() }
+    await pool.batch([
+      { sql: 'INSERT INTO diets (id,gym_id,member_id,name,objective,start_date) VALUES ($1,$2,$3,$4,$5,$6)', params: [id, GYM_ID, memberId, name, objective, startDate] },
+      ...weekStatements(id, weeks),
+    ])
     return c.json(await dietDetail(id), 201)
   })
   app.put('/api/diets/:id', async (c) => {
@@ -231,15 +228,13 @@ export function registerDietRoutes(app: Hono) {
     const invalid = await validateReferences(parsed.data)
     if (invalid) return c.json({ error: invalid }, 400)
     const { memberId, name, objective, startDate, weeks } = parsed.data
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
-      const result = await client.query('UPDATE diets SET member_id=$3,name=$4,objective=$5,start_date=$6,updated_at=now() WHERE id=$1 AND gym_id=$2', [id.data,GYM_ID,memberId,name,objective,startDate])
-      if (!result.rowCount) { await client.query('ROLLBACK'); return c.json({ error: 'Dieta no encontrada' }, 404) }
-      await writeWeeks(client,id.data,weeks)
-      await client.query('COMMIT')
-    } catch (error) { await client.query('ROLLBACK'); throw error }
-    finally { client.release() }
+    const exists = await pool.query('SELECT 1 FROM diets WHERE id=$1 AND gym_id=$2', [id.data, GYM_ID])
+    if (!exists.rowCount) return c.json({ error: 'Dieta no encontrada' }, 404)
+    const results = await pool.batch([
+      { sql: 'UPDATE diets SET member_id=$3,name=$4,objective=$5,start_date=$6,updated_at=$7 WHERE id=$1 AND gym_id=$2', params: [id.data, GYM_ID, memberId, name, objective, startDate, new Date().toISOString()] },
+      ...weekStatements(id.data, weeks),
+    ])
+    if (!results[0]?.rowCount) return c.json({ error: 'Dieta no encontrada' }, 404)
     return c.json(await dietDetail(id.data))
   })
   app.delete('/api/diets/:id', async (c) => {

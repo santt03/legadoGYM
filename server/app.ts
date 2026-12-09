@@ -6,6 +6,7 @@ import { registerDietRoutes } from './diets.js'
 import { registerAuth } from './auth.js'
 import { registerSettingsRoutes } from './settings.js'
 import { registerCronRoutes } from './cron.js'
+import { addDays, addMonths, todayIso } from './dates.js'
 
 const date = z.iso.date()
 const memberInput = z.object({
@@ -31,8 +32,8 @@ registerCronRoutes(app)
 type DbMember = {
   id: string; first_name: string; last_name: string; dni: string | null; phone: string
   birth_date: string | null; weight_kg: string | null; objective: string
-  start_date: string; end_date: string; inactive: boolean
-  created_at: Date; updated_at: Date
+  start_date: string; end_date: string; inactive: boolean | number
+  created_at: string | Date; updated_at: string | Date
 }
 
 function mapMember(row: DbMember) {
@@ -47,7 +48,7 @@ function mapMember(row: DbMember) {
     objective: row.objective,
     startDate: row.start_date,
     endDate: row.end_date,
-    inactive: row.inactive,
+    inactive: Boolean(row.inactive),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -75,13 +76,15 @@ app.get('/api/members', async (c) => {
 app.get('/api/members/eligibility', async (c) => {
   const dni = z.string().regex(/^[0-9]{7,8}$/).safeParse(c.req.query('dni'))
   if (!dni.success) return c.json({ error: 'DNI inválido' }, 400)
-  const result = await pool.query<DbMember & { today: string }>(
-    'SELECT m.*, CURRENT_DATE::text AS today FROM members m WHERE m.gym_id=$1 AND m.dni=$2',
+  const result = await pool.query<DbMember>(
+    'SELECT m.* FROM members m WHERE m.gym_id=$1 AND m.dni=$2',
     [GYM_ID, dni.data],
   )
   const member = result.rows[0]
   if (!member) return c.json({ found: false, eligible: false, reason: 'NOT_FOUND' })
-  const reason = member.inactive ? 'INACTIVE' : member.start_date > member.today ? 'NOT_STARTED' : member.end_date < member.today ? 'EXPIRED' : 'ACTIVE'
+  // La fecha se calcula en la zona horaria del gimnasio, igual en PostgreSQL y D1.
+  const today = todayIso()
+  const reason = member.inactive ? 'INACTIVE' : String(member.start_date).slice(0, 10) > today ? 'NOT_STARTED' : String(member.end_date).slice(0, 10) < today ? 'EXPIRED' : 'ACTIVE'
   return c.json({ found: true, eligible: reason === 'ACTIVE', reason, memberId: member.id,
     memberName: `${member.first_name} ${member.last_name}`, startDate: member.start_date, endDate: member.end_date })
 })
@@ -96,8 +99,8 @@ app.post('/api/members', async (c) => {
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [crypto.randomUUID(), GYM_ID, m.firstName, m.lastName, m.dni, m.phone, m.birthDate,
       m.weightKg, m.objective, m.startDate, m.endDate, m.inactive],
-  ).catch((error: { code?: string; constraint?: string }) => {
-    if (error.code === '23505' && error.constraint === 'members_gym_dni_idx') return null
+  ).catch((error: { code?: string }) => {
+    if (error.code === '23505') return null
     throw error
   })
   if (!result) return c.json({ error: 'Ya existe un socio con ese DNI' }, 409)
@@ -112,11 +115,11 @@ app.put('/api/members/:id', async (c) => {
   const result = await pool.query<DbMember>(
     `UPDATE members SET first_name=$3, last_name=$4, dni=$5, phone=$6, birth_date=$7,
       weight_kg=$8, objective=$9, start_date=$10, end_date=$11,
-      inactive=$12, updated_at=now() WHERE id=$1 AND gym_id=$2 RETURNING *`,
+      inactive=$12, updated_at=$13 WHERE id=$1 AND gym_id=$2 RETURNING *`,
     [id.data, GYM_ID, m.firstName, m.lastName, m.dni, m.phone, m.birthDate, m.weightKg,
-      m.objective, m.startDate, m.endDate, m.inactive],
-  ).catch((error: { code?: string; constraint?: string }) => {
-    if (error.code === '23505' && error.constraint === 'members_gym_dni_idx') return null
+      m.objective, m.startDate, m.endDate, m.inactive, new Date().toISOString()],
+  ).catch((error: { code?: string }) => {
+    if (error.code === '23505') return null
     throw error
   })
   if (!result) return c.json({ error: 'Ya existe un socio con ese DNI' }, 409)
@@ -129,14 +132,19 @@ app.post('/api/members/:id/renew', async (c) => {
   const body = z.object({ months: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]) })
     .safeParse(await c.req.json().catch(() => null))
   if (!id.success || !body.success) return c.json({ error: 'Datos inválidos' }, 400)
+  const current = await pool.query<{ end_date: string }>(
+    'SELECT end_date FROM members WHERE id=$1 AND gym_id=$2', [id.data, GYM_ID],
+  )
+  if (!current.rows[0]) return c.json({ error: 'Socio no encontrado' }, 404)
+  const today = todayIso()
+  const endDate = String(current.rows[0].end_date).slice(0, 10)
+  const months = body.data.months
+  const newEndDate = endDate >= today
+    ? addMonths(endDate, months)
+    : addDays(addMonths(today, months), -1)
   const result = await pool.query<DbMember>(
-    `UPDATE members SET
-      end_date = CASE WHEN end_date >= CURRENT_DATE
-        THEN (end_date + make_interval(months => $3))::date
-        ELSE (CURRENT_DATE + make_interval(months => $3) - interval '1 day')::date END,
-      inactive = false, updated_at = now()
-     WHERE id=$1 AND gym_id=$2 RETURNING *`,
-    [id.data, GYM_ID, body.data.months],
+    'UPDATE members SET end_date=$3, inactive=$4, updated_at=$5 WHERE id=$1 AND gym_id=$2 RETURNING *',
+    [id.data, GYM_ID, newEndDate, false, new Date().toISOString()],
   )
   if (!result.rows[0]) return c.json({ error: 'Socio no encontrado' }, 404)
   return c.json(mapMember(result.rows[0]))

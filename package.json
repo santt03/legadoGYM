@@ -17,6 +17,16 @@
     "db:setup": "tsx server/setup.ts",
     "db:check": "tsx server/check-db.ts",
     "db:seed-demo": "tsx server/seed-demo.ts",
+    "db:d1:setup": "wrangler d1 execute legado-gym --local --file=server/schema.sqlite.sql",
+    "db:d1:seed": "wrangler d1 execute legado-gym --local --file=server/seed.sqlite.sql",
+    "db:d1:import": "wrangler d1 execute legado-gym --local --file=backups/d1-data.sql",
+    "db:d1:setup:remote": "wrangler d1 execute legado-gym --remote --file=server/schema.sqlite.sql",
+    "db:d1:seed:remote": "wrangler d1 execute legado-gym --remote --file=server/seed.sqlite.sql",
+    "db:d1:import:remote": "wrangler d1 execute legado-gym --remote --file=backups/d1-data.sql",
+    "db:d1:export": "wrangler d1 export legado-gym --remote --output=backups/legado-gym-d1.sql",
+    "db:d1:admin": "node scripts/set-admin-d1.mjs",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "npm run build && wrangler deploy",
     "admin:create": "tsx server/create-admin.ts",
     "staff:create": "tsx server/create-staff.ts",
     "backup:db": "tsx server/backup.ts",
@@ -56,6 +66,7 @@
     "tsx": "^4.23.13",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.69.0",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "wrangler": "^4.170.0"
   }
 }

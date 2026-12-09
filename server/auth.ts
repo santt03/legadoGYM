@@ -9,7 +9,33 @@ const scrypt = promisify(scryptCallback)
 const COOKIE = 'legado_session'
 const SESSION_SECONDS = 60 * 60 * 12
 const loginInput = z.object({ username: z.string().trim().min(1).max(80), password: z.string().min(1).max(200) })
-const failedLogins = new Map<string, { count: number; until: number }>()
+const MAX_INTENTOS = 5
+const BLOQUEO_SEGUNDOS = 15 * 60
+
+// El contador de intentos fallidos vive en la base, no en memoria: en Cloudflare
+// Workers cada isolate es efímero y hay uno por región, así que un Map local
+// no frenaría un ataque de fuerza bruta.
+async function estaBloqueado(username: string, ahora: string) {
+  const result = await pool.query<{ attempts: number }>(
+    'SELECT attempts FROM login_attempts WHERE username=$1 AND blocked_until>$2', [username, ahora],
+  )
+  return (result.rows[0]?.attempts ?? 0) >= MAX_INTENTOS
+}
+
+async function registrarFallo(username: string, ahora: string) {
+  const hasta = new Date(Date.now() + BLOQUEO_SEGUNDOS * 1000).toISOString()
+  await pool.query(
+    `INSERT INTO login_attempts (username, attempts, blocked_until) VALUES ($1,1,$2)
+     ON CONFLICT (username) DO UPDATE SET
+       attempts = CASE WHEN login_attempts.blocked_until > $3 THEN login_attempts.attempts + 1 ELSE 1 END,
+       blocked_until = $2`,
+    [username, hasta, ahora],
+  )
+}
+
+async function limpiarFallos(username: string) {
+  await pool.query('DELETE FROM login_attempts WHERE username=$1', [username])
+}
 
 export async function hashPassword(password: string) {
   const salt = randomBytes(16).toString('hex')
@@ -40,7 +66,7 @@ export function registerAuth(app: Hono) {
     if (!token || !/^[a-f0-9]{64}$/.test(token)) return c.json({ error: 'Sesión requerida' }, 401)
     const result = await pool.query<{ id: string; username: string; role: string }>(
       `SELECT u.id,u.username,u.role FROM admin_sessions s JOIN users u ON u.id=s.user_id
-       WHERE s.token_hash=$1 AND s.expires_at>now() AND u.gym_id=$2`, [tokenHash(token), GYM_ID],
+       WHERE s.token_hash=$1 AND s.expires_at>$3 AND u.gym_id=$2`, [tokenHash(token), GYM_ID, new Date().toISOString()],
     )
     if (!result.rows[0]) return c.json({ error: 'Sesión vencida' }, 401)
     const role = result.rows[0].role
@@ -58,8 +84,8 @@ export function registerAuth(app: Hono) {
     const parsed = loginInput.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: 'Usuario o contraseña inválidos' }, 400)
     const key = parsed.data.username.toLowerCase()
-    const failure = failedLogins.get(key)
-    if (failure && failure.until > Date.now() && failure.count >= 5) {
+    const ahora = new Date().toISOString()
+    if (await estaBloqueado(key, ahora)) {
       return c.json({ error: 'Demasiados intentos. Probá de nuevo en 15 minutos.' }, 429)
     }
     const user = await pool.query<{ id: string; username: string; name: string; role: string; password_hash: string }>(
@@ -68,12 +94,13 @@ export function registerAuth(app: Hono) {
     )
     const row = user.rows[0]
     if (!row || !await verifyPassword(parsed.data.password, row.password_hash || '')) {
-      failedLogins.set(key, { count: failure && failure.until > Date.now() ? failure.count + 1 : 1, until: Date.now() + 15 * 60 * 1000 })
+      await registrarFallo(key, ahora)
       return c.json({ error: 'Usuario o contraseña inválidos' }, 401)
     }
-    failedLogins.delete(key)
+    await limpiarFallos(key)
     const token = randomBytes(32).toString('hex')
-    await pool.query('INSERT INTO admin_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now()+interval \'12 hours\')', [tokenHash(token), row.id])
+    const expiresAt = new Date(Date.now() + SESSION_SECONDS * 1000).toISOString()
+    await pool.query('INSERT INTO admin_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,$3)', [tokenHash(token), row.id, expiresAt])
     setCookie(c, COOKIE, token, { httpOnly: true, sameSite: 'Strict', secure: process.env.COOKIE_SECURE === 'true', path: '/api', maxAge: SESSION_SECONDS })
     return c.json({ id: row.id, username: row.username, name: row.name, role: row.role })
   })
@@ -82,7 +109,7 @@ export function registerAuth(app: Hono) {
     const token = getCookie(c, COOKIE)!
     const result = await pool.query<{ id: string; username: string; name: string; role: string }>(
       `SELECT u.id,u.username,u.name,u.role FROM admin_sessions s JOIN users u ON u.id=s.user_id
-       WHERE s.token_hash=$1 AND s.expires_at>now() AND u.gym_id=$2`, [tokenHash(token), GYM_ID],
+       WHERE s.token_hash=$1 AND s.expires_at>$3 AND u.gym_id=$2`, [tokenHash(token), GYM_ID, new Date().toISOString()],
     )
     return c.json(result.rows[0])
   })

@@ -1,13 +1,13 @@
 # Legado Gym
 
-Panel administrativo de Legado Gym. Incluye acceso con usuario y contraseña, socios, ficha individual, búsqueda, filtros por estado, dashboard de vencimientos y renovación de membresías. La fase 2 agrega un catálogo de ejercicios y planes de entrenamiento de cuatro semanas asociados al ID del socio. Los datos se guardan en PostgreSQL mediante una API independiente del frontend. No se gestionan turnos.
+Panel administrativo de Legado Gym. Incluye acceso con usuario y contraseña, socios, ficha individual, búsqueda, filtros por estado, dashboard de vencimientos y renovación de membresías. La fase 2 agrega un catálogo de ejercicios y planes de entrenamiento de cuatro semanas asociados al ID del socio. Los datos se guardan en PostgreSQL en local y Tauri, y en Cloudflare D1 en la versión web, siempre mediante una API independiente del frontend. No se gestionan turnos.
 
 La fase 3 permite exportar cada plan guardado como PDF A4. El documento incluye la identidad del gimnasio, los datos disponibles del socio, fechas de las cuatro semanas, días y ejercicios con series, repeticiones, carga, descanso y observaciones. El botón de exportación se deshabilita cuando hay cambios sin guardar.
 
 ## Requisitos
 
 - Node.js 22 o superior y npm.
-- PostgreSQL 18 local, o Docker Desktop para levantar la base incluida en `compose.yaml`.
+- PostgreSQL 18 local, o Docker Desktop para levantar la base incluida en `compose.yaml`. La versión web no usa PostgreSQL: se apoya en Cloudflare D1.
 
 ## Arranque local
 
@@ -20,17 +20,26 @@ La fase 3 permite exportar cada plan guardado como PDF A4. El documento incluye 
 
 La interfaz muestra un error si la API o la base no están disponibles. El endpoint `GET /api/health` permite comprobar la conexión. El acceso al resto de la API requiere sesión. Las contraseñas se almacenan con scrypt y las sesiones en cookies `HttpOnly` de 12 horas. Para desplegar con HTTPS, configurar `COOKIE_SECURE=true`; no publicar esta configuración local sin preparar antes HTTPS, rotación de credenciales y controles operativos.
 
-## Supabase
+## Base de datos
 
-La API se conecta directamente al PostgreSQL de Supabase; las credenciales permanecen únicamente en el backend. Copiar la URI desde **Project Settings > Database > Connection string** y colocarla como `DATABASE_URL` en `.env`. Para desarrollo y despliegues con IPv4 conviene usar la URI del pooler. La cadena debe incluir `sslmode=require&uselibpqcompat=true` y la contraseña debe estar codificada como URL si contiene caracteres especiales.
+La API usa una interfaz común en `server/db.ts` con dos drivers:
 
-Después de configurar la URI:
+- `pg`: PostgreSQL local y aplicación de escritorio Tauri. Se configura con `DATABASE_URL`.
+- `d1`: Cloudflare D1 para la versión web. Se configura con el binding `DB` de `wrangler.jsonc`.
 
-1. `npm run db:check` comprueba la conexión y confirma que SSL está activo.
-2. `npm run db:setup` crea o actualiza el esquema de Legado Gym.
-3. `npm run admin:create` crea o actualiza el acceso administrador.
+Los comandos `db:setup`, `db:check`, `db:seed-demo`, `admin:create` y `staff:create` operan sobre PostgreSQL. Los comandos `db:d1:*` operan sobre D1 y se explican en [Deploy en Cloudflare](docs/Deploy_Cloudflare.md).
 
-No se deben usar `SUPABASE_SERVICE_ROLE_KEY`, la clave anónima ni credenciales de Supabase en variables `VITE_*`: el navegador y Tauri consumen la API de Legado Gym y nunca se conectan directamente a la base.
+Las fechas de negocio se calculan en la zona `America/Argentina/Buenos_Aires` desde JavaScript (`server/dates.ts`), de modo que el comportamiento es idéntico en ambos motores. Las operaciones que antes usaban transacciones interactivas ahora se agrupan con `pool.batch([...])`, atómico en D1.
+
+Para migrar datos desde PostgreSQL a D1:
+
+```text
+node scripts/export-d1.mjs                         # genera backups/d1-data.sql
+npm run db:d1:setup:remote
+npm run db:d1:import:remote
+```
+
+Los respaldos del panel web quedan deshabilitados porque D1 los administra desde Cloudflare.
 
 ## Comprobaciones
 
@@ -50,4 +59,4 @@ La aplicación de escritorio con Tauri está preparada como piloto local. Consul
 
 ## Deploy web
 
-La interfaz Vite y la API Hono están preparadas para desplegarse juntas en Vercel, manteniendo las rutas `/api` bajo el mismo dominio. Consultar [Deploy en Vercel](docs/Deploy_Vercel.md) para configurar las variables, validar la entrega y agregar el dominio del cliente.
+La interfaz Vite y la API Hono se despliegan juntas como un Worker de Cloudflare, que sirve los assets y atiende `/api` bajo el mismo dominio. Consultar [Deploy en Cloudflare](docs/Deploy_Cloudflare.md) para crear la base D1, migrar los datos, configurar el dominio y validar la entrega. [Deploy en Vercel](docs/Deploy_Vercel.md) queda como referencia del despliegue anterior.

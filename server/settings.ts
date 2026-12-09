@@ -2,11 +2,6 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { pool, GYM_ID } from './db.js'
 import { hashPassword } from './auth.js'
-import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 
 const uuid = z.string().uuid()
 const username = z.string().trim().regex(/^[a-zA-Z0-9._-]{3,80}$/, 'El usuario debe tener entre 3 y 80 caracteres y usar letras, números, punto, guion o guion bajo')
@@ -17,17 +12,6 @@ const gymInput = z.object({
   logoDataUrl: z.union([z.string().regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/).max(1_100_000), z.null()]),
   defaultMembershipMonths: z.union([z.literal(1), z.literal(3), z.literal(6), z.literal(12)]),
 })
-const run = promisify(execFile)
-const localBackupsAvailable = process.env.VERCEL !== '1'
-const backupDir = join(process.cwd(), 'backups')
-const pgBin = process.env.PG_BIN_DIR || (process.platform === 'win32' && existsSync('C:\\Program Files\\PostgreSQL\\18\\bin') ? 'C:\\Program Files\\PostgreSQL\\18\\bin' : '')
-const pgExecutable = (name: string) => pgBin ? join(pgBin, process.platform === 'win32' ? `${name}.exe` : name) : name
-
-function backupEnv() {
-  if (!process.env.DATABASE_URL) throw new Error('Falta DATABASE_URL')
-  const database = new URL(process.env.DATABASE_URL)
-  return { ...process.env, PGHOST: database.hostname, PGPORT: database.port || '5432', PGUSER: decodeURIComponent(database.username), PGPASSWORD: decodeURIComponent(database.password), PGDATABASE: decodeURIComponent(database.pathname.slice(1)) }
-}
 
 export function registerSettingsRoutes(app: Hono) {
   app.get('/api/public/gym', async (c) => {
@@ -79,34 +63,12 @@ export function registerSettingsRoutes(app: Hono) {
     return result.rowCount ? c.body(null, 204) : c.json({ error: 'Solo se pueden eliminar entrenadores' }, 409)
   })
   app.get('/api/settings/backups', async (c) => {
-    if (!localBackupsAvailable) return c.json({ available: false, files: [] })
-    await mkdir(backupDir, { recursive: true })
-    const names = (await readdir(backupDir)).filter((name) => /^legado-gym-[\w-]+\.dump$/.test(name)).sort().reverse()
-    const files = await Promise.all(names.map(async (name) => { const info = await stat(join(backupDir, name)); return { name, size: info.size, createdAt: info.mtime.toISOString() } }))
-    return c.json({ available: true, files })
+    return c.json({ available: false, files: [] })
   })
   app.post('/api/settings/backups', async (c) => {
-    if (!localBackupsAvailable) return c.json({ error: 'En la versión web, los respaldos se administran desde Supabase.' }, 409)
-    await mkdir(backupDir, { recursive: true })
-    const name = `legado-gym-${new Date().toISOString().replace(/[.:]/g, '-')}.dump`
-    const output = join(backupDir, name)
-    try {
-      const env = backupEnv()
-      await run(pgExecutable('pg_dump'), ['--format=custom', '--no-owner', '--no-privileges', `--file=${output}`], { env })
-      await run(pgExecutable('pg_restore'), ['--list', output], { env })
-      const info = await stat(output)
-      if (info.size < 1024) throw new Error('Respaldo demasiado pequeño')
-      return c.json({ name, size: info.size, createdAt: info.mtime.toISOString() }, 201)
-    } catch (error) {
-      await rm(output, { force: true })
-      throw error
-    }
+    return c.json({ error: 'Los respaldos se administran con wrangler d1 export o el Time Travel de Cloudflare.' }, 409)
   })
   app.get('/api/settings/backups/:name', async (c) => {
-    if (!localBackupsAvailable) return c.json({ error: 'Los respaldos se administran desde Supabase.' }, 404)
-    const name = c.req.param('name')
-    if (!/^legado-gym-[\w-]+\.dump$/.test(name)) return c.json({ error: 'Nombre de respaldo inválido' }, 400)
-    const file = await readFile(join(backupDir, name)).catch(() => null)
-    return file ? c.body(new Uint8Array(file), 200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' }) : c.json({ error: 'Respaldo no encontrado' }, 404)
+    return c.json({ error: 'Los respaldos se administran desde Cloudflare.' }, 404)
   })
 }

@@ -32,6 +32,15 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 CREATE INDEX IF NOT EXISTS admin_sessions_expires_idx ON admin_sessions (expires_at);
 
+-- Bloqueo de fuerza bruta en el login. Vive en la base y no en memoria del
+-- proceso, porque en Cloudflare Workers cada isolate es efímero y por región.
+CREATE TABLE IF NOT EXISTS login_attempts (
+  username text PRIMARY KEY,
+  attempts integer NOT NULL DEFAULT 0,
+  blocked_until timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS login_attempts_blocked_until_idx ON login_attempts (blocked_until);
+
 CREATE TABLE IF NOT EXISTS members (
   id uuid PRIMARY KEY,
   gym_id uuid NOT NULL REFERENCES gyms(id),

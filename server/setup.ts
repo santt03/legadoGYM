@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises'
-import { pool } from './db.js'
+import { nodePool } from './drivers/pg.js'
+
+const pool = nodePool()
 
 if (!process.env.DATABASE_URL) {
   console.error('Definí DATABASE_URL antes de ejecutar db:setup')

@@ -1,5 +1,8 @@
-import { pool, GYM_ID } from './db.js'
+import { GYM_ID } from './db.js'
+import { nodePool } from './drivers/pg.js'
 import { hashPassword } from './auth.js'
+
+const pool = nodePool()
 
 const username = process.env.STAFF_USERNAME?.trim()
 const password = process.env.STAFF_PASSWORD

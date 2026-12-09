@@ -30,3 +30,9 @@ src-tauri/target/
 
 .vercel
 .env.local
+.wrangler/
+
+# Herramientas locales del agente, no son parte del proyecto
+.claude/
+.mcp.json
+skills-lock.json

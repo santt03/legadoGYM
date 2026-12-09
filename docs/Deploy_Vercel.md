@@ -1,5 +1,7 @@
 # Deploy de Legado Gym en Vercel
 
+> **Referencia histórica.** La versión web ya se despliega en Cloudflare Workers + D1. Consultar [Deploy en Cloudflare](Deploy_Cloudflare.md). Este documento se conserva solo para consultar el despliegue anterior mientras se retira Vercel.
+
 ## Arquitectura
 
 - Vercel entrega la interfaz React/Vite y ejecuta la API Hono como una Function Node.js.

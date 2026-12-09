@@ -9,7 +9,7 @@ const steps = [
   { icon: Dumbbell, title: 'Crear una rutina', text: 'Primero revisá el catálogo de ejercicios y grupos musculares. Después elegí el alumno, completá el objetivo y organizá los días y ejercicios de las cuatro semanas con series, repeticiones, carga y descanso.' },
   { icon: Apple, title: 'Crear una dieta', text: 'Organizá el catálogo por Proteínas, Carbohidratos, Grasas, Frutas, Verduras y Lácteos. Los macros se guardan por 100 g; indicá los gramos en la dieta para que el PDF calcule cada comida.' },
   { icon: FileText, title: 'Revisar y descargar PDF', text: 'Guardá los cambios antes de abrir Vista previa. Revisá datos, semanas, ejercicios o comidas y macros; si todo está correcto, descargá el PDF desde esa misma pantalla.' },
-  { icon: Settings2, title: 'Configurar el gimnasio', text: 'Un administrador puede cambiar el nombre, logo y duración inicial de membresía, además de crear entrenadores. En la versión web, los respaldos de PostgreSQL se administran desde Supabase.' },
+  { icon: Settings2, title: 'Configurar el gimnasio', text: 'Un administrador puede cambiar el nombre, logo y duración inicial de membresía, además de crear entrenadores. En la versión web, los respaldos de la base D1 se administran desde Cloudflare.' },
   { icon: Users, title: 'Usuarios y permisos', text: 'Los administradores controlan socios, renovaciones, usuarios y eliminaciones. Los entrenadores pueden consultar alumnos y preparar planes. Usá Salir cuando termines de trabajar.' },
 ]
 

@@ -1,6 +1,10 @@
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import app from './app.js'
+import { setDriver } from './db.js'
+import { createPgDriver } from './drivers/pg.js'
+
+setDriver(createPgDriver())
 
 // En desarrollo y en Tauri, el servidor Node también entrega la web compilada.
 app.use('/assets/*', serveStatic({ root: './dist' }))

@@ -1,35 +1,50 @@
-import 'dotenv/config'
-import pg from 'pg'
-
-// PostgreSQL DATE representa un día de calendario, no un instante con zona horaria.
-pg.types.setTypeParser(1082, (value) => value)
+// Capa de acceso a datos independiente del motor.
+// El mismo código de la API corre sobre PostgreSQL (Node/Tauri) o sobre
+// Cloudflare D1 (SQLite) según el driver que se configure al arrancar.
 
 export const GYM_ID = '00000000-0000-4000-8000-000000000001'
 
-const connectionString = process.env.DATABASE_URL
+export type QueryParam = string | number | boolean | Date | null | Uint8Array
 
-if (!connectionString) {
-  throw new Error('Falta DATABASE_URL. Configurá la cadena de conexión de PostgreSQL en .env.')
+export type Statement = {
+  sql: string
+  params?: QueryParam[]
 }
 
-const database = new URL(connectionString)
-const isSupabase = database.hostname.endsWith('.supabase.co') || database.hostname.endsWith('.supabase.com')
-
-if (isSupabase) {
-  if (!database.searchParams.has('sslmode')) database.searchParams.set('sslmode', 'require')
-  if (!database.searchParams.has('uselibpqcompat')) database.searchParams.set('uselibpqcompat', 'true')
+export type QueryResult<T = Record<string, unknown>> = {
+  rows: T[]
+  rowCount: number
 }
 
-export const pool = new pg.Pool({
-  connectionString: database.toString(),
-  options: '-c timezone=America/Argentina/Buenos_Aires',
-  // Cada instancia serverless conserva su propio pool; una conexión evita agotar Supavisor.
-  max: process.env.VERCEL === '1' ? 1 : 10,
-  connectionTimeoutMillis: 10_000,
-  idleTimeoutMillis: 30_000,
-  keepAlive: true,
-})
+export interface DatabaseDriver {
+  query<T = Record<string, unknown>>(sql: string, params?: QueryParam[]): Promise<QueryResult<T>>
+  batch(statements: Statement[]): Promise<QueryResult[]>
+  end(): Promise<void>
+}
 
-pool.on('error', (error) => {
-  console.error('Se perdió una conexión inactiva con PostgreSQL:', error.message)
-})
+let driver: DatabaseDriver | null = null
+
+export function setDriver(next: DatabaseDriver) {
+  driver = next
+}
+
+export function hasDriver() {
+  return driver !== null
+}
+
+function getDriver(): DatabaseDriver {
+  if (!driver) throw new Error('La base de datos no está configurada. Llamá a setDriver() al arrancar.')
+  return driver
+}
+
+export const pool = {
+  query<T = Record<string, unknown>>(sql: string, params: QueryParam[] = []): Promise<QueryResult<T>> {
+    return getDriver().query<T>(sql, params)
+  },
+  batch(statements: Statement[]): Promise<QueryResult[]> {
+    return getDriver().batch(statements)
+  },
+  end(): Promise<void> {
+    return getDriver().end()
+  },
+}

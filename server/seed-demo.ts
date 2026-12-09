@@ -1,5 +1,8 @@
-import { pool, GYM_ID } from './db.js'
+import { GYM_ID } from './db.js'
+import { nodePool } from './drivers/pg.js'
 import type { PoolClient } from 'pg'
+
+const pool = nodePool()
 
 const START_DATE = '2026-09-14'
 const END_DATE = '2026-10-13'
