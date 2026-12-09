@@ -36,3 +36,8 @@ src-tauri/target/
 .claude/
 .mcp.json
 skills-lock.json
+
+# Credenciales: nunca versionar
+*[Cc][Rr][Ee][Dd][Ee][Nn][Cc][Ii][Aa][Ll]*
+*.key
+*.pem
